@@ -143,13 +143,32 @@ class BSL_Api {
         return '';
     }
 
+    /* ─── Sanitize string for Boxtal API ────────────── */
+    private static function sanitize_api_string( $str ) {
+        if ( ! $str ) return $str;
+
+        // Replace curly apostrophes / quotes with space
+        $str = str_replace( [ "\u{2019}", "\u{2018}", "\u{201C}", "\u{201D}", "'", "\xC2\xB4" ], ' ', $str );
+
+        // Transliterate accented characters to ASCII (é→e, ë→e, ü→u, ç→c, etc.)
+        if ( function_exists( 'iconv' ) ) {
+            $converted = @iconv( 'UTF-8', 'ASCII//TRANSLIT//IGNORE', $str );
+            if ( $converted !== false ) {
+                $str = $converted;
+            }
+        }
+
+        // Remove any remaining non-ASCII characters
+        $str = preg_replace( '/[^\x20-\x7E]/', '', $str );
+
+        // Collapse multiple spaces
+        $str = preg_replace( '/\s+/', ' ', trim( $str ) );
+
+        return $str;
+    }
+
     /* ─── Build Address object (API v3 schema) ────────── */
     private static function build_address( $type, $contact, $location, $additional = '' ) {
-        // Sanitize all string values to remove problematic characters
-        $contact  = array_map( [ __CLASS__, 'sanitize_api_string' ], $contact );
-        $location = array_map( [ __CLASS__, 'sanitize_api_string' ], $location );
-        $additional = self::sanitize_api_string( $additional );
-
         $addr = [
             'type'    => $type,
             'contact' => $contact,
@@ -161,44 +180,22 @@ class BSL_Api {
         return $addr;
     }
 
-    /* ─── Sanitize string for Boxtal API ─────────────── */
-    private static function sanitize_api_string( $value ) {
-        if ( ! is_string( $value ) ) return $value;
-        // Replace curly quotes/apostrophes with standard ones first
-        $value = str_replace(
-            [ "\u{2018}", "\u{2019}", "\u{201C}", "\u{201D}", "\u{2032}", "\u{2033}", "\u{00B4}" ],
-            [ "'", "'", '"', '"', "'", '"', "'" ],
-            $value
-        );
-        // Remove apostrophes (not accepted by Boxtal API)
-        $value = str_replace( "'", ' ', $value );
-        // Replace other common problematic characters
-        $value = str_replace(
-            [ '«', '»', '–', '—', '…' ],
-            [ '"', '"', '-', '-', '...' ],
-            $value
-        );
-        // Clean up double spaces
-        $value = preg_replace( '/\s+/', ' ', $value );
-        return trim( $value );
-    }
-
     /* ─── Build sender address from settings ──────────── */
     private static function sender_address() {
         $type = get_option( 'bsl_sender_type', 'entreprise' ) === 'entreprise' ? 'BUSINESS' : 'RESIDENTIAL';
 
         $contact = [
-            'firstName' => get_option( 'bsl_sender_firstname', '' ),
-            'lastName'  => get_option( 'bsl_sender_lastname', '' ),
+            'firstName' => self::sanitize_api_string( get_option( 'bsl_sender_firstname', '' ) ),
+            'lastName'  => self::sanitize_api_string( get_option( 'bsl_sender_lastname', '' ) ),
             'email'     => get_option( 'bsl_sender_email', '' ),
             'phone'     => get_option( 'bsl_sender_phone', '' ),
         ];
         $company = get_option( 'bsl_sender_company', '' );
-        if ( $company ) $contact['company'] = $company;
+        if ( $company ) $contact['company'] = self::sanitize_api_string( $company );
 
         $location = [
-            'street'         => get_option( 'bsl_sender_address', '' ),
-            'city'           => get_option( 'bsl_sender_city', '' ),
+            'street'         => self::sanitize_api_string( get_option( 'bsl_sender_address', '' ) ),
+            'city'           => self::sanitize_api_string( get_option( 'bsl_sender_city', '' ) ),
             'postalCode'     => get_option( 'bsl_sender_zipcode', '' ),
             'countryIsoCode' => get_option( 'bsl_sender_country', 'FR' ),
         ];
@@ -209,20 +206,21 @@ class BSL_Api {
     /* ─── Build recipient address from order ──────────── */
     private static function recipient_address( $order ) {
         $contact = [
-            'firstName' => $order->get_shipping_first_name(),
-            'lastName'  => $order->get_shipping_last_name(),
+            'firstName' => self::sanitize_api_string( $order->get_shipping_first_name() ),
+            'lastName'  => self::sanitize_api_string( $order->get_shipping_last_name() ),
             'email'     => $order->get_billing_email(),
             'phone'     => $order->get_billing_phone(),
         ];
         $company = $order->get_shipping_company();
-        if ( $company ) $contact['company'] = $company;
+        if ( $company ) $contact['company'] = self::sanitize_api_string( $company );
 
-        $street = $order->get_shipping_address_1();
-        $addr2  = $order->get_shipping_address_2();
+        $street = self::sanitize_api_string( $order->get_shipping_address_1() );
+        $addr2  = self::sanitize_api_string( $order->get_shipping_address_2() );
+        $city   = self::sanitize_api_string( $order->get_shipping_city() );
 
         $location = [
             'street'         => $street,
-            'city'           => $order->get_shipping_city(),
+            'city'           => $city,
             'postalCode'     => $order->get_shipping_postcode(),
             'countryIsoCode' => $order->get_shipping_country(),
         ];
@@ -316,7 +314,7 @@ class BSL_Api {
                 ],
                 'content' => [
                     'id'          => $content_id,
-                    'description' => $desc,
+                    'description' => self::sanitize_api_string( $desc ),
                 ],
             ];
         }
@@ -384,7 +382,7 @@ class BSL_Api {
             foreach ( $order->get_items() as $item ) {
                 $product = $item->get_product();
                 $articles[] = [
-                    'description'   => mb_substr( $item->get_name(), 0, 64 ),
+                    'description'   => mb_substr( self::sanitize_api_string( $item->get_name() ), 0, 64 ),
                     'originCountry' => 'FR',
                     'quantity'      => $item->get_quantity(),
                     'unitWeight'    => $product && $product->get_weight() ? floatval( $product->get_weight() ) : 0.5,
